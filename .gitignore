@@ -5,3 +5,15 @@ node_modules/
 !.env.example
 npm-debug.log*
 coverage/
+
+# Textbook source files and generated data
+documents/
+extracted/
+
+# Local environment and dependencies
+node_modules/
+
+# Logs and test output
+*.log
+coverage/
+-files .env
