@@ -1,0 +1,37 @@
+
+<!DOCTYPE html>
+<html>
+<body>
+  <h2>Test AI Textbook Tutor API</h2>
+
+  <input id="question" placeholder="Enter your question" />
+  <button onclick="askQuestion()">Ask</button>
+
+  <pre id="result"></pre>
+
+  <script>
+    async function askQuestion() {
+      const question = document.getElementById("question").value;
+      const result = document.getElementById("result");
+
+      try {
+        const response = await fetch(
+          "http://localhost:5000/api/questions/ask",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ question })
+          }
+        );
+
+        const data = await response.json();
+        result.textContent = JSON.stringify(data, null, 2);
+      } catch (error) {
+        result.textContent = "Request failed: " + error.message;
+      }
+    }
+  </script>
+</body>
+</html>

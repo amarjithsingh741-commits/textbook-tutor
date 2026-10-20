@@ -17,3 +17,8 @@ node_modules/
 *.log
 coverage/
 -files .env
+# Local textbook image datasets
+data/
+# Local backups and temporary test files
+server.backup.js
+mcp-server.before-retrieval-fix.js
