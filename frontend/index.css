@@ -1,0 +1,65 @@
+
+@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap");
+
+:root {
+  font-family: "DM Sans", Arial, sans-serif;
+  color: #18234b;
+  background: #f8faff;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+
+  --primary: #5740dc;
+  --primary-dark: #4030b5;
+  --primary-light: #eeeaff;
+  --lavender: #e5e1ff;
+  --soft-blue: #edf4ff;
+  --text-primary: #18234b;
+  --text-muted: #6f7b9a;
+  --page-bg: #f8faff;
+  --border: #e3e8f5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 3px solid #a69aff;
+  outline-offset: 3px;
+}
+
+::selection {
+  background: #ded8ff;
+  color: #30217f;
+}
+
+#root {
+  min-height: 100vh;
+}
