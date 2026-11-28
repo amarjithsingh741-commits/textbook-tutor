@@ -36,11 +36,18 @@ const pinecone = new Pinecone({
   apiKey: process.env.PINECONE_API_KEY,
 });
 
+const indexDetails = await pinecone.indexes.describe(INDEX_NAME);
+
 const index = pinecone.index({
-  name: INDEX_NAME,
+  host: indexDetails.host,
   namespace: NAMESPACE,
 });
-
+console.log("MCP PINECONE CONFIG:", {
+  indexName: INDEX_NAME,
+  namespace: NAMESPACE,
+  indexHost: indexDetails.host,
+  embeddingModel: indexDetails.embed?.model ?? null,
+});
 // ============================================================
 // GEMINI HELPER
 // The API key is supplied per tool call and is never returned or logged.
@@ -181,7 +188,7 @@ async function retrieveTextbookPassages(
 
   // Retrieve extra candidates before ranking.
   const candidateCount = Math.min(
-    10,
+    20,
     Math.max(5, requestedTopK * 3)
   );
 

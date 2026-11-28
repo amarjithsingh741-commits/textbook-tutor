@@ -36,6 +36,20 @@ app.use(
   })
 );
 
+const textbookPdfPath = path.resolve(
+  process.cwd(),
+  "documents"
+);
+
+app.use(
+  "/textbook-pdfs",
+  express.static(textbookPdfPath, {
+    index: false,
+    dotfiles: "deny",
+  })
+);
+
+
 // Existing question-answering API
 app.use("/api/questions", questionRoutes);
 

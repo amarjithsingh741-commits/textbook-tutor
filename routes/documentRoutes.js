@@ -159,6 +159,10 @@ router.post("/upload", (req, res) => {
         message: "Document extracted and stored temporarily.",
         sessionId,
         document,
+        extractedText: pages
+    .map((page) => page.text ?? "")
+    .join("\n\n")
+    .slice(0, 30000),
       });
     } catch (error) {
       if (error.message === "NO_TEXT_EXTRACTED") {
