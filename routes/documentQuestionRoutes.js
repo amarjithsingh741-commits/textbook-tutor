@@ -2,43 +2,55 @@
 import express from "express";
 import { GoogleGenAI } from "@google/genai";
 
+import { validateDocumentSession } from "../services/documentSessionService.js";
+
 import {
-  findRelevantChunks,
-  getTemporaryDocument,
-} from "../services/temporaryDocumentStore.js";
+  getDocumentForSession,
+  findRelevantDocumentChunks,
+} from "../services/documentService.js";
 
 const router = express.Router();
 
 const GEMINI_MODEL = "gemini-3.8-flash";
 
-function isValidSessionId(value) {
+function isValidUuid(value) {
   return (
     typeof value === "string" &&
-    /^[0-9a-f-]{36}$/i.test(value)
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
   );
 }
 
 router.post("/ask", async (req, res) => {
   try {
-    const { sessionId, documentId, question, apiKey } = req.body ?? {};
+    const { documentId, question, apiKey } = req.body ?? {};
 
-    if (!isValidSessionId(sessionId)) {
-      return res.status(400).json({
+    // 1. Validate the browser-tab session token.
+    const token = req.get("X-Document-Session-Token");
+
+    let session;
+
+    try {
+      session = await validateDocumentSession(token);
+    } catch {
+      session = null;
+    }
+
+    if (!session) {
+      return res.status(401).json({
         success: false,
-        message: "A valid session ID is required.",
+        message: "Your document session is invalid or has expired. Please refresh and try again.",
       });
     }
 
-    if (
-      typeof documentId !== "string" ||
-      !/^[0-9a-f-]{36}$/i.test(documentId)
-    ) {
+    // 2. Validate the document ID.
+    if (!isValidUuid(documentId)) {
       return res.status(400).json({
         success: false,
         message: "A valid document ID is required.",
       });
     }
 
+    // 3. Validate the question.
     if (typeof question !== "string" || !question.trim()) {
       return res.status(400).json({
         success: false,
@@ -46,33 +58,48 @@ router.post("/ask", async (req, res) => {
       });
     }
 
-    if (question.length > 4000) {
+    if (question.trim().length > 4000) {
       return res.status(400).json({
         success: false,
         message: "The question is too long.",
       });
     }
 
-    if (typeof apiKey !== "string" || !apiKey.trim()) {
+    // 4. Validate the user's Gemini API key.
+    if (
+      typeof apiKey !== "string" ||
+      !apiKey.trim() ||
+      apiKey.trim().length > 500
+    ) {
       return res.status(400).json({
         success: false,
-        message: "A Gemini API key is required.",
+        message: "A valid Gemini API key is required.",
       });
     }
 
-    // Confirm that this document belongs to this session.
-    const document = getTemporaryDocument(sessionId, documentId);
+    // 5. Confirm that the document belongs to this active session.
+    const document = await getDocumentForSession(
+      session.id,
+      documentId
+    );
 
     if (!document) {
       return res.status(404).json({
         success: false,
-        message: "Document not found. It may have expired.",
+        message: "Document not found or your session has expired.",
       });
     }
 
-    // Retrieve relevant chunks only from the uploaded document.
-    const chunks = findRelevantChunks(
-      sessionId,
+    if (document.status !== "completed") {
+      return res.status(409).json({
+        success: false,
+        message: "The document has not finished processing yet.",
+      });
+    }
+
+    // 6. Retrieve relevant chunks from PostgreSQL.
+    const chunks = await findRelevantDocumentChunks(
+      session.id,
       documentId,
       question.trim(),
       5
@@ -94,6 +121,7 @@ router.post("/ask", async (req, res) => {
       )
       .join("\n\n");
 
+    // 7. Generate the answer using the user's Gemini API key.
     const ai = new GoogleGenAI({
       apiKey: apiKey.trim(),
     });
@@ -118,7 +146,7 @@ Rules:
 - Refer to PDF page numbers when useful.
 
 UPLOADED DOCUMENT:
-${document.originalName}
+${document.original_filename}
 
 DOCUMENT EXCERPTS:
 ${context}
@@ -142,11 +170,12 @@ Answer the question now.`,
       });
     }
 
+    // 8. Return the answer and its document sources.
     return res.status(200).json({
       success: true,
       document: {
-        documentId: document.documentId,
-        originalName: document.originalName,
+        documentId: document.id,
+        originalName: document.original_filename,
       },
       question: question.trim(),
       answer,

@@ -4,16 +4,14 @@ import multer from "multer";
 import { PDFParse } from "pdf-parse";
 import { createWorker } from "tesseract.js";
 
-import {
-  createSessionId,
-  saveTemporaryDocument,
-  getTemporaryDocument,
-  deleteTemporaryDocument,
-} from "../services/temporaryDocumentStore.js";
+import { validateDocumentSession } from "../services/documentSessionService.js";
+import { uploadDocument } from "../services/documentUploadService.js";
+import { processDocumentText } from "../services/documentProcessingService.js";
+import { markDocumentFailed } from "../services/documentService.js";
 
 const router = express.Router();
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -21,208 +19,235 @@ const upload = multer({
     fileSize: MAX_FILE_SIZE,
     files: 1,
   },
-  fileFilter(req, file, callback) {
-    const allowed = new Set([
+  fileFilter: (req, file, callback) => {
+    const allowedTypes = [
       "application/pdf",
-      "image/png",
       "image/jpeg",
-    ]);
+      "image/png",
+    ];
 
-    if (!allowed.has(file.mimetype)) {
-      return callback(
-        new Error("Only PDF, PNG, and JPEG files are supported.")
-      );
+    if (!allowedTypes.includes(file.mimetype)) {
+      return callback(new Error("UNSUPPORTED_FILE_TYPE"));
     }
 
     callback(null, true);
   },
 });
 
-function validSessionId(value) {
-  return typeof value === "string" &&
-    /^[0-9a-f-]{36}$/i.test(value);
-}
-
+// Extract text from each PDF page.
 async function extractPdfPages(buffer) {
   const parser = new PDFParse({ data: buffer });
 
   try {
     const result = await parser.getText();
 
-    const pages = (result.pages ?? []).map((page, index) => ({
-      pageNumber: page.num ?? index + 1,
-      text: page.text ?? "",
+    return result.pages.map((page, index) => ({
+      pageNumber: page.num || index + 1,
+      text: page.text || "",
     }));
-
-    return pages;
   } finally {
     await parser.destroy();
   }
 }
 
+// Extract text from an uploaded image using OCR.
 async function extractImageText(buffer) {
   const worker = await createWorker("eng");
 
   try {
     const result = await worker.recognize(buffer);
 
-    return [{
-      pageNumber: 1,
-      text: result.data.text ?? "",
-    }];
+    return [
+      {
+        pageNumber: 1,
+        text: result.data.text || "",
+      },
+    ];
   } finally {
     await worker.terminate();
   }
 }
 
-// Create a new temporary session.
-router.post("/session", (req, res) => {
-  const sessionId = createSessionId();
+// Read and validate the browser-tab session.
+async function getActiveSession(req, res) {
+  const token = req.get("X-Document-Session-Token");
 
-  res.status(201).json({
-    success: true,
-    sessionId,
-    expiresAfterMinutesOfInactivity: 30,
-  });
-});
+  if (!token) {
+    res.status(401).json({
+      success: false,
+      error: "SESSION_TOKEN_REQUIRED",
+      message: "A document session token is required.",
+    });
 
-// Upload and extract a document.
-router.post("/upload", (req, res) => {
-  upload.single("file")(req, res, async (uploadError) => {
-    if (uploadError) {
+    return null;
+  }
+
+  try {
+    const session = await validateDocumentSession(token);
+
+    if (!session) {
+      res.status(401).json({
+        success: false,
+        error: "SESSION_INVALID_OR_EXPIRED",
+        message: "The document session is invalid or expired.",
+      });
+
+      return null;
+    }
+
+    return session;
+  } catch (error) {
+    if (error.message === "Invalid session token") {
+      res.status(401).json({
+        success: false,
+        error: "SESSION_TOKEN_INVALID",
+        message: "The document session token is invalid.",
+      });
+
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+// Upload and process a document.
+router.post("/upload", (req, res, next) => {
+  upload.single("file")(req, res, (error) => {
+    if (error) {
+      if (error.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({
+          success: false,
+          error: "FILE_TOO_LARGE",
+          message: "The maximum document size is 10 MB.",
+        });
+      }
+
+      if (error.message === "UNSUPPORTED_FILE_TYPE") {
+        return res.status(415).json({
+          success: false,
+          error: "UNSUPPORTED_FILE_TYPE",
+          message: "Only PDF, JPEG and PNG files are supported.",
+        });
+      }
+
       return res.status(400).json({
         success: false,
-        message: uploadError.message,
+        error: "FILE_UPLOAD_FAILED",
+        message: "The file could not be uploaded.",
       });
     }
 
-    try {
-      const sessionId = req.body?.sessionId;
+    next();
+  });
+}, async (req, res) => {
+  let documentId = null;
 
-      if (!validSessionId(sessionId)) {
-        return res.status(400).json({
-          success: false,
-          message: "Create a session before uploading a document.",
-        });
-      }
+  try {
+    const session = await getActiveSession(req, res);
 
-      if (!req.file) {
-        return res.status(400).json({
-          success: false,
-          message: "Choose a PDF or image to upload.",
-        });
-      }
+    if (!session) return;
 
-      // Require a session that was previously created.
-      // A random ID must not silently create a new session.
-      const { getExistingSession } = await import(
-        "../services/temporaryDocumentStore.js"
-      );
-
-      if (!getExistingSession(sessionId)) {
-        return res.status(410).json({
-          success: false,
-          message: "Session expired. Create a new session.",
-        });
-      }
-
-      let pages;
-
-      if (req.file.mimetype === "application/pdf") {
-        pages = await extractPdfPages(req.file.buffer);
-
-        const hasText = pages.some(
-          (page) => page.text.trim().length > 0
-        );
-
-        if (!hasText) {
-          return res.status(422).json({
-            success: false,
-            code: "OCR_REQUIRED_FOR_SCANNED_PDF",
-            message:
-              "This PDF appears to be scanned. PDF page rendering and OCR are not yet enabled.",
-          });
-        }
-      } else {
-        pages = await extractImageText(req.file.buffer);
-      }
-
-      const document = saveTemporaryDocument({
-        sessionId,
-        originalName: req.file.originalname,
-        mimeType: req.file.mimetype,
-        pages,
-      });
-
-      res.status(201).json({
-        success: true,
-        message: "Document extracted and stored temporarily.",
-        sessionId,
-        document,
-        extractedText: pages
-    .map((page) => page.text ?? "")
-    .join("\n\n")
-    .slice(0, 30000),
-      });
-    } catch (error) {
-      if (error.message === "NO_TEXT_EXTRACTED") {
-        return res.status(422).json({
-          success: false,
-          message: "No readable text was found in the document.",
-        });
-      }
-
-      if (error.message === "DOCUMENT_LIMIT_REACHED") {
-        return res.status(400).json({
-          success: false,
-          message: "This session has reached its document limit.",
-        });
-      }
-
-      if (error.message === "DOCUMENT_TOO_LARGE") {
-        return res.status(400).json({
-          success: false,
-          message: "The extracted document is too large.",
-        });
-      }
-
-      console.error("Document processing failed:", error.message);
-
-      res.status(500).json({
+    if (!req.file) {
+      return res.status(400).json({
         success: false,
-        message: "Unable to process this document.",
+        error: "FILE_REQUIRED",
+        message: "Please select a document to upload.",
       });
     }
-  });
-});
 
-// Remove one document from its session.
-router.delete("/:documentId", (req, res) => {
-  const sessionId = req.get("x-session-id");
+    // Save the file and create its PostgreSQL record.
+    const uploaded = await uploadDocument({
+      sessionId: session.id,
+      file: req.file,
+    });
 
-  if (!validSessionId(sessionId)) {
-    return res.status(400).json({
+    documentId = uploaded.document.id;
+
+    // Extract text from the uploaded file.
+    let pages;
+
+    if (req.file.mimetype === "application/pdf") {
+      pages = await extractPdfPages(req.file.buffer);
+    } else {
+      pages = await extractImageText(req.file.buffer);
+    }
+
+    // Store extracted text as searchable chunks.
+    const processing = await processDocumentText(documentId, pages);
+
+    const extractedText = pages
+      .map((page) => page.text)
+      .join("\n\n")
+      .trim();
+
+    return res.status(201).json({
+      success: true,
+      message: "Document uploaded and processed successfully.",
+      sessionId: session.id,
+      document: {
+        id: documentId,
+        filename: uploaded.document.original_filename,
+        mimeType: uploaded.document.mime_type,
+        fileSizeBytes: uploaded.document.file_size_bytes,
+        pageCount: processing.pageCount,
+        chunkCount: processing.chunkCount,
+        status: processing.status,
+      },
+      extractedText,
+    });
+  } catch (error) {
+    console.error("Document upload failed:", error.message);
+
+    if (documentId) {
+      try {
+        await markDocumentFailed(documentId, error.message);
+      } catch (failureError) {
+        console.error(
+          "Could not mark document as failed:",
+          failureError.message
+        );
+      }
+    }
+
+    if (error.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        success: false,
+        error: "FILE_TOO_LARGE",
+        message: "The maximum document size is 10 MB.",
+      });
+    }
+
+    if (error.message === "UNSUPPORTED_FILE_TYPE") {
+      return res.status(415).json({
+        success: false,
+        error: "UNSUPPORTED_FILE_TYPE",
+        message: "Only PDF, JPEG and PNG files are supported.",
+      });
+    }
+
+    if (error.message === "SESSION_NOT_ACTIVE") {
+      return res.status(401).json({
+        success: false,
+        error: "SESSION_INVALID_OR_EXPIRED",
+        message: "The document session is no longer active.",
+      });
+    }
+
+    if (error.message === "NO_TEXT_EXTRACTED") {
+      return res.status(422).json({
+        success: false,
+        error: "NO_TEXT_EXTRACTED",
+        message: "No readable text could be extracted from this document.",
+      });
+    }
+
+    return res.status(500).json({
       success: false,
-      message: "A valid session ID is required.",
+      error: "DOCUMENT_PROCESSING_FAILED",
+      message: "The document could not be processed.",
     });
   }
-
-  const deleted = deleteTemporaryDocument(
-    sessionId,
-    req.params.documentId
-  );
-
-  if (!deleted) {
-    return res.status(404).json({
-      success: false,
-      message: "Document not found in this session.",
-    });
-  }
-
-  res.json({
-    success: true,
-    message: "Temporary document deleted.",
-  });
 });
 
 export default router;

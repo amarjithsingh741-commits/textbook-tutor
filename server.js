@@ -3,6 +3,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import path from "node:path";
 import documentRoutes from "./routes/documentRoutes.js";
+import documentSessionRoutes from "./routes/documentSessionRoutes.js";
 
 import { pool } from "./db.js";
 import questionRoutes from "./routes/questionRoutes.js";
@@ -19,6 +20,7 @@ const app = express();
 
 app.use(cors());
 app.use(express.json());
+app.use("/api/document-sessions", documentSessionRoutes);
 app.use("/api/documents", documentRoutes);
 app.use("/api/documents", documentQuestionRoutes);
 // Serve textbook images to the frontend.

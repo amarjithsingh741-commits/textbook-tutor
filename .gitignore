@@ -22,3 +22,7 @@ data/
 # Local backups and temporary test files
 server.backup.js
 mcp-server.before-retrieval-fix.js
+# Database backups
+backups/
+# Temporary uploaded document processing files
+temp-document-storage/
