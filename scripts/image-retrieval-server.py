@@ -10,6 +10,8 @@ import torch
 import open_clip
 from dotenv import load_dotenv
 from pinecone import Pinecone
+NAMESPACE = "ts-scert-class10-physical-sciences-images"
+UPLOADED_NAMESPACE = "uploaded-document-images"
 
 
 # ============================================================
@@ -26,6 +28,7 @@ TOP_K = 5
 
 INDEX_NAME = "textbook-openclip"
 NAMESPACE = "ts-scert-class10-physical-sciences-images"
+UPLOADED_NAMESPACE = "uploaded-document-images"
 
 MODEL_NAME = "ViT-B-32"
 PRETRAINED = "laion2b_s34b_b79k"
@@ -173,11 +176,11 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
 
-        if path != "/search":
-            return self.send_json(404, {
-                "success": False,
-                "error": "Route not found",
-            })
+        if path not in ("/search", "/search-uploaded"):
+                return self.send_json(404, {
+               "success": False,
+               "error": "Route not found",
+           })
 
         try:
             content_length = int(
@@ -206,7 +209,7 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
                     "success": False,
                     "error": "A non-empty question is required",
                 })
-
+              
             question = question.strip()
 
             if len(question) > 1000:
@@ -214,6 +217,33 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
                     "success": False,
                     "error": "Question must be 1000 characters or fewer",
                 })
+
+            # Uploaded-document searches require a valid document ID.
+            document_id = None
+
+            if path == "/search-uploaded":
+                document_id = data.get("documentId")
+
+                if (
+                    not isinstance(document_id, str)
+                    or len(document_id) != 36
+                    or len(document_id.split("-")) != 5
+                    or any(
+                        len(part) != expected
+                        for part, expected in zip(
+                            document_id.split("-"),
+                            [8, 4, 4, 4, 12],
+                        )
+                    )
+                    or any(
+                        char not in "0123456789abcdefABCDEF-"
+                        for char in document_id
+                    )
+                ):
+                    return self.send_json(400, {
+                        "success": False,
+                        "error": "A valid documentId is required",
+                    })
 
             requested_top_k = data.get("topK", TOP_K)
 
@@ -227,7 +257,7 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
                     "error": "topK must be an integer from 1 to 10",
                 })
 
-            # 1. Embed the question using the SAME OpenCLIP model.
+            # 1. Embed the question using the same OpenCLIP model.
             tokens = TOKENIZER([question])
 
             with torch.inference_mode():
@@ -239,7 +269,77 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
 
             query_vector = features.cpu().numpy()[0].tolist()
 
-            # 2. Search Pinecone instead of the local .npy vectors.
+            # ====================================================
+            # 2. UPLOADED PDF IMAGE SEARCH
+            # ====================================================
+
+            if path == "/search-uploaded":
+
+                search_response = INDEX.query(
+                    namespace=UPLOADED_NAMESPACE,
+                    vector=query_vector,
+                    top_k=requested_top_k,
+                    include_metadata=True,
+                    filter={
+                        "document_id": {
+                            "$eq": document_id,
+                        }
+                    },
+                )
+
+                matches = search_response.matches or []
+                results = []
+
+                for match in matches:
+                    match_metadata = match.metadata or {}
+
+                    # Confirm that the result belongs to this document.
+                    if match_metadata.get("document_id") != document_id:
+                        continue
+
+                    image_id = match_metadata.get("image_id")
+                    image_path = match_metadata.get("image_path")
+
+                    if (
+                        not isinstance(image_id, str)
+                        or not image_id
+                        or not isinstance(image_path, str)
+                        or not image_path
+                    ):
+                        continue
+
+                    results.append({
+                        "imageId": image_id,
+                        "documentId": document_id,
+                        "sourceType": match_metadata.get("source_type"),
+                        "pageNumber": match_metadata.get("page_number"),
+                        "imagePath": image_path,
+                        "mimeType": match_metadata.get("mime_type"),
+                        "width": match_metadata.get("width"),
+                        "height": match_metadata.get("height"),
+                        "score": round(float(match.score), 4),
+                    })
+
+                return self.send_json(200, {
+                    "success": True,
+                    "question": question,
+                    "documentId": document_id,
+                    "count": len(results),
+                    "results": results,
+                    "index": INDEX_NAME,
+                    "namespace": UPLOADED_NAMESPACE,
+                    "note": (
+                        "Results contain original images extracted "
+                        "or rendered from the requested uploaded PDF. "
+                        "Similarity ranks candidates and does not "
+                        "guarantee that a result is the correct figure."
+                    ),
+                })
+
+            # ====================================================
+            # 3. EXISTING TEXTBOOK IMAGE SEARCH
+            # ====================================================
+
             search_response = INDEX.query(
                 namespace=NAMESPACE,
                 vector=query_vector,
@@ -250,7 +350,6 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
             matches = search_response.matches or []
             results = []
 
-            # 3. Resolve Pinecone matches to local image metadata.
             for match in matches:
                 match_metadata = match.metadata or {}
 
@@ -262,7 +361,6 @@ class ImageSearchHandler(BaseHTTPRequestHandler):
                 asset = ASSETS_BY_ID.get(image_id)
 
                 if asset is None:
-                    # Skip results whose local image metadata is missing.
                     continue
 
                 asset_path = asset.get("file_path")
@@ -329,9 +427,11 @@ if __name__ == "__main__":
 
     print(f"Image retrieval API: http://{HOST}:{PORT}")
     print(f"Pinecone index: {INDEX_NAME}")
-    print(f"Namespace: {NAMESPACE}")
+    print(f"Textbook namespace: {NAMESPACE}")
+    print(f"Uploaded namespace: {UPLOADED_NAMESPACE}")
     print("Health check: GET /health")
-    print("Image search: POST /search")
+    print("Textbook image search: POST /search")
+    print("Uploaded PDF image search: POST /search-uploaded")
     print("Press Ctrl+C to stop.")
 
     try:

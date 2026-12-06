@@ -7,9 +7,25 @@ import { createWorker } from "tesseract.js";
 import { validateDocumentSession } from "../services/documentSessionService.js";
 import { uploadDocument } from "../services/documentUploadService.js";
 import { processDocumentText } from "../services/documentProcessingService.js";
-import { markDocumentFailed } from "../services/documentService.js";
+import { processDocumentImages } from "../services/documentImageProcessingService.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { stat } from "node:fs/promises";
 
+import {
+  markDocumentFailed,
+  saveDocumentImages,
+  getDocumentImageForSession,
+} from "../services/documentService.js";
 const router = express.Router();
+const ROUTES_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(ROUTES_DIR, "..");
+
+const UPLOADED_IMAGES_ROOT = path.resolve(
+  PROJECT_ROOT,
+  "data",
+  "uploaded-document-images"
+);
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -111,6 +127,172 @@ async function getActiveSession(req, res) {
   }
 }
 
+// Serve an original image belonging to the active uploaded document.
+router.get(
+  "/:documentId/images/:imageId",
+  async (req, res) => {
+    try {
+      const { documentId, imageId } = req.params;
+
+      // 1. Validate document ID.
+      if (
+        typeof documentId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          documentId
+        )
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid document ID.",
+        });
+      }
+
+      // 2. Validate the image ID.
+      if (
+        typeof imageId !== "string" ||
+        !imageId.startsWith(`uploaded-${documentId}-`) ||
+        imageId.length > 200
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid image ID.",
+        });
+      }
+
+      // 3. Validate the browser-tab session.
+      const session = await getActiveSession(req, res);
+
+      if (!session) {
+        return;
+      }
+
+      // 4. Retrieve the image path from PostgreSQL.
+      // Never trust a filesystem path supplied by the browser
+      // or returned directly by Pinecone.
+      const image = await getDocumentImageForSession(
+        session.id,
+        documentId,
+        imageId
+      );
+
+      if (!image) {
+        return res.status(404).json({
+          success: false,
+          message: "Image not found or document access has expired.",
+        });
+      }
+
+      // 5. Only serve supported image formats.
+      const allowedMimeTypes = new Set([
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+      ]);
+
+      if (!allowedMimeTypes.has(image.mimeType)) {
+        return res.status(415).json({
+          success: false,
+          message: "Unsupported image format.",
+        });
+      }
+
+      // 6. Resolve the database path safely.
+      const storedPath = image.imagePath;
+
+      if (
+        typeof storedPath !== "string" ||
+        !storedPath.trim()
+      ) {
+        return res.status(404).json({
+          success: false,
+          message: "Image file path is unavailable.",
+        });
+      }
+
+      const resolvedPath = path.isAbsolute(storedPath)
+        ? path.resolve(storedPath)
+        : path.resolve(PROJECT_ROOT, storedPath);
+
+      const documentImageDirectory = path.resolve(
+        UPLOADED_IMAGES_ROOT,
+        documentId
+      );
+
+      const relativePath = path.relative(
+        documentImageDirectory,
+        resolvedPath
+      );
+
+      // Reject paths outside this document's image directory.
+      if (
+        !relativePath ||
+        relativePath.startsWith("..") ||
+        path.isAbsolute(relativePath)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Image path is not permitted.",
+        });
+      }
+
+      // 7. Verify that the image exists and is a regular file.
+      const fileInfo = await stat(resolvedPath);
+
+      if (!fileInfo.isFile()) {
+        return res.status(404).json({
+          success: false,
+          message: "Image file not found.",
+        });
+      }
+
+      // 8. Serve the original image.
+      res.set({
+        "Content-Type": image.mimeType,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+      });
+
+      return res.sendFile(
+        resolvedPath,
+        (error) => {
+          if (error && !res.headersSent) {
+            console.error(
+              "Document image delivery failed:",
+              error.message
+            );
+
+            res.status(500).json({
+              success: false,
+              message: "Unable to serve the document image.",
+            });
+          }
+        }
+      );
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        return res.status(404).json({
+          success: false,
+          message: "Image file not found.",
+        });
+      }
+
+      console.error(
+        "Document image request failed:",
+        error.message
+      );
+
+      if (!res.headersSent) {
+        return res.status(500).json({
+          success: false,
+          message: "Unable to retrieve the document image.",
+        });
+      }
+    }
+  }
+);
+
 // Upload and process a document.
 router.post("/upload", (req, res, next) => {
   upload.single("file")(req, res, (error) => {
@@ -174,7 +356,23 @@ router.post("/upload", (req, res, next) => {
     }
 
     // Store extracted text as searchable chunks.
-    const processing = await processDocumentText(documentId, pages);
+    // Extract and store images from uploaded PDFs.
+let imageProcessing = null;
+
+if (req.file.mimetype === "application/pdf") {
+  imageProcessing = await processDocumentImages(
+    uploaded.storagePath,
+    documentId
+  );
+
+  await saveDocumentImages(
+    documentId,
+    imageProcessing.images
+  );
+}
+
+// Store extracted text as searchable chunks.
+const processing = await processDocumentText(documentId, pages);
 
     const extractedText = pages
       .map((page) => page.text)

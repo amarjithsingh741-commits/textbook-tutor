@@ -1,0 +1,70 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>PDF Page Rendering Test</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      padding: 20px;
+    }
+
+    canvas {
+      max-width: 100%;
+      border: 1px solid #ccc;
+    }
+  </style>
+</head>
+<body>
+  <h2>PDF Full Page Rendering Test</h2>
+
+  <input type="file" id="pdfFile" accept=".pdf" />
+  <p id="status">Select your PDF file.</p>
+
+  <canvas id="pdfCanvas"></canvas>
+
+  <script type="module">
+    import * as pdfjsLib from
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.296/pdf.min.mjs";
+
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.296/pdf.worker.min.mjs";
+
+    const input = document.getElementById("pdfFile");
+    const canvas = document.getElementById("pdfCanvas");
+    const status = document.getElementById("status");
+
+    input.addEventListener("change", async () => {
+      try {
+        const file = input.files[0];
+
+        if (!file) return;
+
+        status.textContent = "Loading PDF...";
+
+        const data = new Uint8Array(await file.arrayBuffer());
+
+        const pdf = await pdfjsLib.getDocument({ data }).promise;
+
+        const page = await pdf.getPage(2);
+        const viewport = page.getViewport({ scale: 2 });
+
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+
+        await page.render({
+          canvasContext: canvas.getContext("2d"),
+          viewport
+        }).promise;
+
+        status.textContent =
+          `Successfully rendered page 2 of ${pdf.numPages} pages.`;
+      } catch (error) {
+        console.error(error);
+        status.textContent = "Rendering failed: " + error.message;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -26,12 +26,14 @@ export async function uploadDocument({
       storagePath: savedFile.storagePath,
     });
 
+    // Step 3: Return the saved file path for PDF processing.
     return {
       document,
       fileHash: savedFile.fileHash,
+      storagePath: savedFile.storagePath,
     };
   } catch (error) {
-    // Step 3: Remove the physical file if registration fails.
+    // Step 4: Remove the physical file if registration fails.
     try {
       await deleteTemporaryFile(savedFile.storagePath);
     } catch (cleanupError) {

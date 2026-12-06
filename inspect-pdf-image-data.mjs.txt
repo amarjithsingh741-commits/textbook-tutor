@@ -1,0 +1,50 @@
+
+import fs from "node:fs";
+import { getDocument, OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
+
+const path = "./documents/TS-SCERT-Class-10-Physics-Textbook-in-English-Medium (1).pdf";
+
+const pdf = await getDocument({
+  data: new Uint8Array(fs.readFileSync(path))
+}).promise;
+
+const page = await pdf.getPage(2);
+const operatorList = await page.getOperatorList();
+
+console.log("Inspecting PDF page 2...\n");
+
+for (let i = 0; i < operatorList.fnArray.length; i++) {
+  const operator = operatorList.fnArray[i];
+
+  if (
+    operator === OPS.paintImageXObject ||
+    operator === OPS.paintInlineImageXObject ||
+    operator === OPS.paintImageMaskXObject ||
+    operator === OPS.paintImageXObjectRepeat ||
+    operator === OPS.paintInlineImageXObjectGroup
+  ) {
+    const args = operatorList.argsArray[i];
+
+    console.log("Image operator:", operator);
+    console.log("Arguments:", args);
+
+    if (operator === OPS.paintImageXObject && args?.[0]) {
+      const imageId = args[0];
+
+      page.objs.get(imageId, (image) => {
+        console.log("Image object ID:", imageId);
+        console.log("Image properties:", {
+          width: image?.width,
+          height: image?.height,
+          kind: image?.kind,
+          dataType: image?.data?.constructor?.name,
+          dataLength: image?.data?.length
+        });
+      });
+    }
+
+    console.log("--------------------------");
+  }
+}
+
+await pdf.destroy();
