@@ -1,4 +1,5 @@
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import cors from "cors";
 import dotenv from "dotenv";
 import path from "node:path";
@@ -17,12 +18,44 @@ import documentQuestionRoutes from "./routes/documentQuestionRoutes.js";
 dotenv.config();
 
 const app = express();
+// Rate limit expensive AI document-question requests.
+const documentQuestionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 20, // Maximum 20 requests per IP per window
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message:
+      "Too many questions submitted. Please try again after 15 minutes.",
+  },
+});
 
-app.use(cors());
+app.use(
+  cors({
+    origin: "http://localhost:5173",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Document-Session-Token",
+    ],
+  })
+);
 app.use(express.json());
 app.use("/api/document-sessions", documentSessionRoutes);
 app.use("/api/documents", documentRoutes);
-app.use("/api/documents", documentQuestionRoutes);
+app.use(
+  "/api/documents",
+  (req, res, next) => {
+    if (req.path === "/ask" && req.method === "POST") {
+      return documentQuestionLimiter(req, res, next);
+    }
+
+    next();
+  },
+  documentQuestionRoutes
+);
 // Serve textbook images to the frontend.
 const textbookImagesDirectory = path.resolve(
   process.cwd(),

@@ -26,3 +26,38 @@ mcp-server.before-retrieval-fix.js
 backups/
 # Temporary uploaded document processing files
 temp-document-storage/
+# All local backup files
+*.backup
+*.backup.*
+*.bak
+*.old
+*.before-*
+*.backup.js
+
+# Phase checkpoint backups
+*.phase*-checkpoint.backup.js
+
+# Temporary test scripts
+test-*.mjs
+# Local test cases and test suites
+test/
+tests/
+__tests__/
+**/test/
+**/tests/
+**/__tests__/
+
+# Individual test files
+*.test.js
+*.test.mjs
+*.test.cjs
+*.spec.js
+*.spec.mjs
+*.spec.cjs
+*.test.ts
+*.spec.ts
+
+# Temporary test scripts
+test-*.js
+test-*.mjs
+test-*.py
