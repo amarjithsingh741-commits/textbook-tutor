@@ -18,7 +18,16 @@ node_modules/
 coverage/
 -files .env
 # Local textbook image datasets
-data/
+data/*
+!data/textbook-images/
+data/textbook-images/*
+!data/textbook-images/pages/
+!data/textbook-images/embedded/
+!data/textbook-images/openclip-image-metadata.json
+data/textbook-images/pages/*
+data/textbook-images/embedded/*
+!data/textbook-images/pages/**
+!data/textbook-images/embedded/**
 # Local backups and temporary test files
 server.backup.js
 mcp-server.before-retrieval-fix.js
@@ -61,3 +70,7 @@ __tests__/
 test-*.js
 test-*.mjs
 test-*.py
+# Python generated files
+__pycache__/
+*.py[cod]
+*.pyo
