@@ -23,7 +23,7 @@ ASSET_DIR = ROOT / "data" / "textbook-images"
 METADATA_PATH = ASSET_DIR / "openclip-image-metadata.json"
 
 HOST = "0.0.0.0"
-PORT = int(os.environ.get("PORT", "8001"))
+PORT = int(os.environ.get("PORT") or "8001")
 TOP_K = 5
 
 INDEX_NAME = "textbook-openclip"
