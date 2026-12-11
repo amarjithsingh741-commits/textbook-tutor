@@ -1,4 +1,4 @@
-
+﻿
 import json
 import os
 import traceback
@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSET_DIR = ROOT / "data" / "textbook-images"
 METADATA_PATH = ASSET_DIR / "openclip-image-metadata.json"
 
-HOST = "127.0.0.1"
-PORT = 8001
+HOST = "0.0.0.0"
+PORT = int(os.environ.get("PORT", "8001"))
 TOP_K = 5
 
 INDEX_NAME = "textbook-openclip"
